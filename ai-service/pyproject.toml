@@ -1,0 +1,11 @@
+[project]
+name = "scamshield-ai-service"
+version = "1.0.0"
+description = "ScamShield AI — stateless redaction, scam scoring, OCR and advisor microservice"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]

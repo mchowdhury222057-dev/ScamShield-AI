@@ -1,0 +1,3 @@
+# Optional OCR fallback engine (pulls in PyTorch, ~2 GB).
+# Used only when Tesseract mean confidence < OCR_FALLBACK_THRESHOLD (default 75).
+easyocr>=1.7

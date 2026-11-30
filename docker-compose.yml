@@ -1,0 +1,57 @@
+# ScamShield AI — full stack. Supabase (Postgres + Storage) is hosted, not containerized.
+#
+#   1. Fill backend/.env and ai-service/.env (INTERNAL_SERVICE_KEY must match in both).
+#   2. docker compose --profile tools run --rm migrate              # apply DB migrations
+#      docker compose --profile tools run --rm migrate npm run seed # optional demo data
+#   3. docker compose up -d --build
+#   4. Open http://localhost:8080
+name: scamshield
+
+services:
+  ai-service:
+    build:
+      context: ./ai-service
+      args:
+        WITH_EASYOCR: "0"   # set to "1" to bundle the EasyOCR fallback (~2 GB)
+    env_file: ./ai-service/.env
+    environment:
+      ENABLE_DOCS: "false"
+    expose: ["8000"]
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      target: runtime
+    env_file: ./backend/.env
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      AI_SERVICE_URL: http://ai-service:8000
+      FRONTEND_ORIGIN: http://localhost:8080
+      TRUST_PROXY: "1"
+    expose: ["4000"]
+    depends_on:
+      ai-service:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_SHOW_DEMO_ACCOUNTS: "true"   # set "false" for real deployments
+    ports: ["8080:80"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # One-off tasks (not started by `up`): migrations and seeding run from the build stage, which has the Prisma CLI + tsx.
+  migrate:
+    profiles: ["tools"]
+    build:
+      context: ./backend
+      target: build
+    env_file: ./backend/.env
+    command: ["npx", "prisma", "migrate", "deploy"]

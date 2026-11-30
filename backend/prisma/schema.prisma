@@ -1,0 +1,205 @@
+// ScamShield AI — Supabase Postgres schema.
+// Prisma only manages the `public` schema; Supabase-owned `auth` / `storage` schemas are never touched.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // Supavisor transaction pooler :6543 (?pgbouncer=true)
+  directUrl = env("DIRECT_URL") // Direct connection :5432 (migrations)
+  schemas   = ["public"]
+}
+
+enum Role {
+  USER
+  SOC_ADMIN
+
+  @@schema("public")
+}
+
+enum ScanType {
+  TEXT
+  URL
+  SCREENSHOT
+
+  @@schema("public")
+}
+
+enum Verdict {
+  SAFE
+  SUSPICIOUS
+  HIGH_RISK_SCAM
+
+  @@schema("public")
+}
+
+enum ReportStatus {
+  PENDING
+  PUBLISHED
+  FLAGGED
+  REJECTED
+
+  @@schema("public")
+}
+
+enum Channel {
+  SMS
+  EMAIL
+  URL
+  PHONE_CALL
+  SOCIAL_MEDIA
+  MESSAGING_APP
+  OTHER
+
+  @@schema("public")
+}
+
+model User {
+  id               String    @id @default(uuid()) @db.Uuid
+  email            String    @unique
+  passwordHash     String
+  displayName      String
+  role             Role      @default(USER)
+  /// sha256 of the current refresh-token jti (rotation + reuse detection)
+  refreshTokenHash String?
+  tokenVersion     Int       @default(0)
+  lastLoginAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  scans     ScanRecord[]
+  reports   CommunityReport[] @relation("Reporter")
+  moderated CommunityReport[] @relation("Moderator")
+  votes     ReportVote[]
+  auditLogs AuditLog[]
+  policies  SecurityPolicy[]
+
+  @@map("users")
+  @@schema("public")
+}
+
+model ScanRecord {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @db.Uuid
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scanType        ScanType
+  channel         Channel?
+  /// AES-256-GCM "v1:iv:tag:ct" of the raw text / raw URL
+  rawInputEnc     String?   @db.Text
+  /// PII-redacted text / URL / OCR transcript
+  sanitizedInput  String    @db.Text
+  redactionCounts Json
+  /// Object path inside the private `scan-screenshots` bucket (never a URL)
+  storagePath     String?
+  /// [{index, sanitized_text, confidence, bbox{x,y,w,h}, flag_ids}]
+  ocrLines        Json?
+  /// Encrypted JSON array of raw OCR line text
+  ocrRawLinesEnc  String?   @db.Text
+  /// {engine, mean_confidence, width, height}
+  ocrMeta         Json?
+  riskScore       Int
+  verdict         Verdict
+  threatCategory  String
+  redFlags        Json
+  recommendations Json
+  urlFeatures     Json?
+  engineVersion   String
+  policyVersion   Int
+  createdAt       DateTime  @default(now())
+
+  reports CommunityReport[]
+
+  @@index([userId, createdAt])
+  @@index([verdict, createdAt])
+  @@map("scan_records")
+  @@schema("public")
+}
+
+model CommunityReport {
+  id               String       @id @default(uuid()) @db.Uuid
+  reporterId       String?      @db.Uuid
+  reporter         User?        @relation("Reporter", fields: [reporterId], references: [id], onDelete: SetNull)
+  scanId           String?      @db.Uuid
+  scan             ScanRecord?  @relation(fields: [scanId], references: [id], onDelete: SetNull)
+  title            String
+  channel          Channel
+  threatCategory   String
+  sanitizedContent String       @db.Text
+  rawContentEnc    String?      @db.Text
+  /// Domain / sender identifier (sanitized)
+  indicator        String?
+  redactionCounts  Json
+  status           ReportStatus @default(PENDING)
+  upvoteCount      Int          @default(0)
+  moderationNote   String?
+  moderatedById    String?      @db.Uuid
+  moderatedBy      User?        @relation("Moderator", fields: [moderatedById], references: [id], onDelete: SetNull)
+  moderatedAt      DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  votes ReportVote[]
+
+  @@index([status, createdAt])
+  @@index([status, upvoteCount])
+  @@map("community_reports")
+  @@schema("public")
+}
+
+model ReportVote {
+  id        String          @id @default(uuid()) @db.Uuid
+  reportId  String          @db.Uuid
+  report    CommunityReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  userId    String          @db.Uuid
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime        @default(now())
+
+  @@unique([reportId, userId])
+  @@map("report_votes")
+  @@schema("public")
+}
+
+model SecurityPolicy {
+  id               String   @id @default(uuid()) @db.Uuid
+  /// Singleton active policy is named "default"
+  name             String   @unique @default("default")
+  /// score <= safeMaxScore → SAFE
+  safeMaxScore     Int      @default(29)
+  /// score >= highRiskMinScore → HIGH_RISK_SCAM; in between → SUSPICIOUS
+  highRiskMinScore Int      @default(70)
+  redactOtp        Boolean  @default(true)
+  redactPhone      Boolean  @default(true)
+  redactAccount    Boolean  @default(true)
+  redactNationalId Boolean  @default(true)
+  redactEmail      Boolean  @default(true)
+  allowlistDomains String[]
+  blocklistDomains String[]
+  version          Int      @default(1)
+  updatedById      String?  @db.Uuid
+  updatedBy        User?    @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt        DateTime @updatedAt
+
+  @@map("security_policies")
+  @@schema("public")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @db.Uuid
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  /// AUTH_LOGIN, SCAN_CREATED, REPORT_APPROVED, POLICY_UPDATED, ...
+  action     String
+  targetType String?
+  targetId   String?
+  /// Counts / ids only — never raw PII
+  metadata   Json     @default("{}")
+  ipHash     String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+  @@schema("public")
+}
