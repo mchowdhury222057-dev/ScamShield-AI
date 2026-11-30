@@ -38,7 +38,7 @@ npm test
 - [x] `/api/v1/advisor/chat` — offline playbooks + optional Anthropic LLM (`claude-haiku-5-5`, redacted context only)
 - [x] Tests: `test_redactor.py`, `test_analyzers.py`, `test_ocr_endpoint.py`, `test_advisor.py` — 115 passed, 1 skipped (real-Tesseract test; binary not installed locally)
 - [x] Contract check: backend `aiClient.ts` → live ai-service (redact / text / url / screenshot multipart / advisor)
-- [ ] **Pending local Tesseract:** real OCR path is only exercised with mocks here; runs for real in the Docker image (Phase 4)
+- [x] Real Tesseract 5.4 installed locally: 116/116 tests (incl. real OCR); live screenshot scan verified (upload → Storage → OCR → signed URL)
 
 **Verify**
 ```

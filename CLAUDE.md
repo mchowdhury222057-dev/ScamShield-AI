@@ -41,4 +41,5 @@ Flow: frontend → backend `/api/*` → ai-service `/api/v1/*` (header `X-Intern
 
 ## Known environment limits
 - Live Supabase is connected (`npm run check:db`, `npm run check:storage`); migrations go through `DIRECT_URL` (:5432).
-- No local Docker or Tesseract on the dev machine — say so instead of claiming Docker builds or real OCR were verified.
+- Tesseract 5.4 is installed (`TESSERACT_CMD` in `ai-service/.env`); real OCR is tested.
+- No local Docker on the dev machine — say so instead of claiming Docker builds were verified.
