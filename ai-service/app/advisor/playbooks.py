@@ -71,6 +71,18 @@ PLAYBOOKS: dict[str, Playbook] = {
             ),
         ),
         Playbook(
+            "fake_mfs_receipt",
+            "Fake mobile-money receipt (Cash In / Send Money)",
+            "The SMS imitates a bKash/Nagad/Rocket receipt to make you believe money arrived. The scammer then calls "
+            "claiming it was sent “by mistake” and pressures you to send it back — but no money ever arrived.",
+            (
+                "Open the official bKash / Nagad / Rocket app and check your real balance and transaction history.",
+                "Do not send any money back or share your PIN/OTP, even if the caller is upset or threatening.",
+                "Genuine receipts come from the provider's official sender, never a personal 01X number — block it.",
+                "If unsure, call the official helpline: bKash 16247, Nagad 16167, Rocket 16216.",
+            ),
+        ),
+        Playbook(
             "advance_fee",
             "Advance-fee / prize fraud",
             "You are promised money, a prize or a job — but only after paying a fee. The payment is the scam; the reward never arrives.",
@@ -143,6 +155,8 @@ PLAYBOOKS: dict[str, Playbook] = {
 }
 
 CATEGORY_TO_PLAYBOOK: dict[str, str] = {
+    "FINANCIAL_WALLET_FRAUD": "fake_mfs_receipt",
+    "SPAM": "phishing_link",
     "OTP_HARVESTING": "otp_theft",
     "CREDENTIAL_HARVESTING": "phishing_link",
     "PHISHING_URL": "phishing_link",

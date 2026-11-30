@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.analyzers.brands import BRANDS, MULTI_LABEL_SUFFIXES, RISKY_TLDS, URL_SHORTENERS, skeleton
+from app.analyzers.brands import BRANDS, MFS_BANK_BRANDS, MULTI_LABEL_SUFFIXES, RISKY_TLDS, URL_SHORTENERS, skeleton
 from app.analyzers.entropy import looks_random, shannon_entropy
 from app.analyzers.levenshtein import levenshtein
 from app.analyzers.signals import Finding, finding
@@ -17,6 +17,9 @@ CREDENTIAL_WORDS_RE = re.compile(
     r"unlock|confirm|billing|auth)",
     re.IGNORECASE,
 )
+
+# A public hostname: dot-separated LDH labels ending in an alphabetic (or punycode) TLD.
+VALID_HOST_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
 
 GENERIC_TOKENS = frozenset({"www", "secure", "login", "account", "support", "verify", "update", "service", "online", "my", "app", "mail"})
 
@@ -168,6 +171,7 @@ def analyze_url(raw_url: str, *, allowlist: list[str], blocklist: list[str], exc
         "levenshtein_distance": None,
         "allowlisted": False,
         "blocklisted": False,
+        "malformed_host": False,
     }
     result.features = features
 
@@ -181,6 +185,16 @@ def analyze_url(raw_url: str, *, allowlist: list[str], blocklist: list[str], exc
         result.allowlisted = True
 
     official = _is_official(ascii_host) and not has_special
+
+    # ---- Malformed host: a link with no valid public domain (e.g. "https://bkash/8app", "http://nagad/app") ----
+    if not is_ip and not VALID_HOST_RE.match(ascii_host):
+        features["malformed_host"] = True
+        squashed = re.sub(r"[^a-z0-9]", "", skeleton(ascii_host))
+        brand = next((name for key, name in MFS_BANK_BRANDS.items() if key in squashed), None)
+        brand = brand or next((b for b in BRANDS if b in squashed), None)
+        add("malformed_brand_url", shown,
+            f"“{raw_host}” is not a real web address (it has no valid domain ending such as .com or .bd)"
+            + (f", yet the link borrows the {brand} name to look official." if brand else ", so the link cannot be an official site."))
 
     # ---- Structural tricks ----
     if parts.username or "@" in parts.netloc:

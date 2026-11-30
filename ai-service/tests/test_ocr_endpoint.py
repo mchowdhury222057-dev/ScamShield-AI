@@ -205,3 +205,96 @@ def test_real_tesseract_reads_rendered_text() -> None:  # pragma: no cover - env
 
 def test_make_image_helper_formats() -> None:
     assert make_image("PNG")[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+# ---------- Dark-mode auto-inversion & Bangladesh MFS fake-receipt screenshots ----------
+
+from PIL import ImageOps  # noqa: E402
+
+from app.ocr.preprocess import DARK_MODE_LUMINANCE_THRESHOLD, auto_invert_dark_mode, mean_luminance  # noqa: E402
+
+MFS_SCREENSHOT_LINES = [
+    RawLine("Texting with 01955-049533 (SMS/MMS)", 92.0, 40, 20, 620, 30),
+    RawLine("Cash In Tk 19,500.00 from 01955049533", 90.0, 40, 120, 600, 30),
+    RawLine("successful. Fee Tk 0.00. Balance Tk", 91.0, 40, 160, 600, 30),
+    RawLine("19,500.00. TrxID DGG3FV8PJF at.", 89.0, 40, 200, 560, 30),
+    RawLine("Download App: https://bkash/8app", 88.0, 40, 240, 540, 30),
+]
+
+
+def _dark_bubble(width: int = 700, height: int = 300) -> Image.Image:
+    from PIL import ImageDraw
+
+    img = Image.new("RGB", (width, height), (18, 18, 18))  # dark-mode background
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([40, 100, 300, 140], fill=(235, 235, 235))  # light "text" block
+    return img
+
+
+def test_dark_mode_image_is_inverted_before_ocr() -> None:
+    gray = ImageOps.grayscale(_dark_bubble())
+    assert mean_luminance(gray) < DARK_MODE_LUMINANCE_THRESHOLD
+    inverted, did_invert = auto_invert_dark_mode(gray)
+    assert did_invert is True
+    assert mean_luminance(inverted) > 128  # now a light background
+    # the light text block became dark and the dark background became light
+    assert inverted.getpixel((100, 120)) < 60 and inverted.getpixel((500, 250)) > 200
+
+
+def test_light_mode_image_is_not_inverted() -> None:
+    gray = ImageOps.grayscale(Image.new("RGB", (400, 300), (250, 250, 250)))
+    same, did_invert = auto_invert_dark_mode(gray)
+    assert did_invert is False and same is gray
+
+
+def test_preprocess_outputs_dark_text_on_light_for_dark_screenshots() -> None:
+    processed, scale = preprocess(_dark_bubble())
+    sx, sy = round(100 * scale), round(120 * scale)
+    bg = processed.getpixel((round(500 * scale), round(250 * scale)))
+    assert processed.getpixel((sx, sy)) < bg  # text darker than background after full preprocessing
+
+
+def test_mfs_fake_receipt_screenshot_is_high_risk(client, auth, png_bytes, monkeypatch) -> None:
+    monkeypatch.setattr(engine, "tesseract_available", lambda: True)
+    monkeypatch.setattr(engine, "run_tesseract", lambda img, scale: fake_output(lines=MFS_SCREENSHOT_LINES, confidence=90.0))
+    monkeypatch.setattr(engine, "run_easyocr", lambda img: None)
+    body = post(client, auth, png_bytes).json()
+
+    assert body["risk_score"] >= 70
+    assert body["verdict"] == "HIGH_RISK_SCAM"
+    assert body["threat_category"] == "FINANCIAL_WALLET_FRAUD"
+    lines = body["ocr"]["lines"]
+    assert lines[0]["sanitized_text"] == "Texting with [PHONE_REDACTED] (SMS/MMS)"
+    assert lines[1]["sanitized_text"] == "Cash In Tk 19,500.00 from [PHONE_REDACTED]"
+    assert "mfs_fake_receipt" in lines[1]["flag_ids"]
+    assert "malformed_brand_url" in lines[4]["flag_ids"]
+    assert "01955" not in str(body["sanitized_text"])
+
+
+@pytest.mark.skipif(not engine.tesseract_available(), reason="Tesseract binary not installed")
+def test_real_ocr_on_dark_mode_mfs_scam_screenshot(client, auth) -> None:  # pragma: no cover - needs Tesseract
+    import io
+
+    from PIL import ImageDraw, ImageFont
+
+    try:
+        font = ImageFont.truetype("arial.ttf", 30)
+    except OSError:
+        font = ImageFont.load_default(size=30)
+    img = Image.new("RGB", (760, 420), (0, 0, 0))  # dark mode
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([20, 70, 740, 400], radius=24, fill=(38, 38, 40))
+    texts = ["Texting with 01955-049533 (SMS/MMS)"] + [ln.text for ln in MFS_SCREENSHOT_LINES[1:]]
+    draw.text((40, 20), texts[0], font=font, fill=(200, 200, 200))
+    for i, t in enumerate(texts[1:]):
+        draw.text((40, 100 + i * 60), t, font=font, fill=(240, 240, 240))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    res = post(client, auth, buf.getvalue())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ocr"]["engine"] == "tesseract"
+    assert body["verdict"] == "HIGH_RISK_SCAM", body["sanitized_text"]
+    assert body["threat_category"] == "FINANCIAL_WALLET_FRAUD"
+    assert "[PHONE_REDACTED]" in body["sanitized_text"] and "01955" not in body["sanitized_text"]

@@ -5,6 +5,7 @@ from fastapi import Depends, FastAPI
 from app import __version__
 from app.advisor import llm
 from app.config import get_settings
+from app.ml.ml_analyzer import model_info
 from app.ocr import engine
 from app.ocr.preprocess import HAS_CV2
 from app.routers import advisor, analyze, redact
@@ -36,4 +37,5 @@ def health() -> dict[str, object]:
         "version": __version__,
         "ocr": {"tesseract": engine.tesseract_available(), "opencv": HAS_CV2},
         "advisor_llm": llm.is_enabled(),
+        "ml_model": model_info(),
     }

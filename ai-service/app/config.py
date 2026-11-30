@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     ocr_languages: str = "eng"
     tesseract_cmd: str | None = None
 
+    # Statistical spam/scam classifier (app/ml) — adds an `ml_spam_pattern` red flag at P(spam) >= threshold
+    ml_enabled: bool = True
+    ml_threshold: float = Field(0.55, ge=0.05, le=0.99)
+
     # Optional LLM for the Risk Advisor (Anthropic). Without a key the advisor runs on offline playbooks.
     advisor_llm_api_key: str | None = None
     advisor_llm_model: str = "claude-haiku-5-5"

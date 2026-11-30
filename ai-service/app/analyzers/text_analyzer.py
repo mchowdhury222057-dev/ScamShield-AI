@@ -107,6 +107,75 @@ TRAILING_PUNCT = ".,;:!?)]}'\""
 
 CAPS_WORD_RE = re.compile(r"\b[A-Z]{4,}\b")
 
+# ---- Bangladesh MFS (bKash / Nagad / Rocket / Upay) fake transaction receipts ----
+MFS_RECEIPT_TERMS_RE = re.compile(
+    r"\b(cash[\s-]?in|cash[\s-]?out|send[\s-]?money|received?\s+money|money\s+received|you\s+have\s+received|"
+    r"trx\s?id|txn\s?id|balance\s*:?\s*(?:tk|bdt)|fee\s*:?\s*(?:tk|bdt))\b",
+    I,
+)
+# A personal 11-digit local number (or its redaction token) presented as the sender / source of the money
+PERSONAL_NUMBER = r"(?:\[PHONE_REDACTED\]|(?:\+?88)?01[3-9]\d{8}\b|(?:\+?88)?01[3-9]\d{2}-\d{6}\b)"
+MFS_PHONE_SOURCE_RE = re.compile(rf"\b(?:from|by|sender|sent\s+by|texting\s+with)\s*:?\s*{PERSONAL_NUMBER}", I)
+# Real receipts end "TrxID XXXXXXXX at 01/12/2026 10:30"; copied templates are often cut off: "TrxID XXXXXXXX at."
+MFS_TRUNCATED_RECEIPT_RE = re.compile(r"\btrx\s?id\s*:?\s*[A-Z0-9]{6,14}\s+at\s*(?:\.|$|(?=[^\s\d/]))", I | re.M)
+# "Sent by mistake, please return it" — the follow-up pressure of the fake Cash-In scam (English + romanised Bangla)
+MFS_RETURN_PRESSURE_RE = re.compile(
+    r"\b(?:return|send\s+(?:it\s+|the\s+money\s+)?back|refund|by\s+mistake|mistakenly|wrong\s+number|"
+    r"ferot|ferat|phirot|bhul\s+kore|vul\s+kore)\b",
+    I,
+)
+# Weight when the only evidence is a personal number as the source: genuine Cash In receipts also show the
+# agent's 01X number, so on its own this raises a message to SUSPICIOUS, not HIGH_RISK_SCAM.
+MFS_UNCORROBORATED_WEIGHT = 0.40
+
+
+def _mfs_fake_receipt(text: str, *, malformed_link: bool) -> Finding | None:
+    """Fake MFS receipt: receipt wording plus (a) a truncated template, or (b) a personal 01X number as the
+    source. (b) only reaches full weight when corroborated by a malformed brand link or "return the money"
+    pressure; otherwise it is reported at reduced weight because genuine receipts look similar."""
+    term = MFS_RECEIPT_TERMS_RE.search(text)
+    if not term:
+        return None
+    truncated = MFS_TRUNCATED_RECEIPT_RE.search(text)
+    source = MFS_PHONE_SOURCE_RE.search(text)
+    if not (truncated or source):
+        return None
+    pressure = MFS_RETURN_PRESSURE_RE.search(text)
+    corroborated = bool(truncated or malformed_link or pressure)
+
+    anchor = source or truncated
+    assert anchor is not None
+    start = min(term.start(), anchor.start())
+    end = max(term.end(), anchor.end())
+    if end - start > 160:  # keep the excerpt focused on the decisive evidence
+        start, end = anchor.start(), anchor.end()
+
+    reasons = []
+    if source:
+        reasons.append("it names a personal 01X mobile number as the sender/source of the money")
+    if truncated:
+        reasons.append("the TrxID line is cut off with no date/time (“at.”), a hallmark of copied templates")
+    if malformed_link:
+        reasons.append("it links to a malformed brand address instead of the official app")
+    if pressure:
+        reasons.append("it pushes you to return or resend money")
+
+    if corroborated:
+        explanation = (
+            "This looks like a fake mobile-money receipt: " + "; ".join(reasons) + ". Genuine bKash/Nagad/Rocket "
+            "receipts come from the provider's official sender — check your balance in the official app before acting."
+        )
+        return finding("mfs_fake_receipt", text[start:end], start, end, explanation)
+
+    explanation = (
+        "This is a mobile-money receipt that names a personal 01X number as the source. Genuine Cash In receipts "
+        "show the agent's number too, so this alone is not proof of fraud — but fake receipts look exactly like this. "
+        "Check the sender is the official bKash/Nagad/Rocket name and confirm the balance in the official app "
+        "before sending anything back."
+    )
+    return finding("mfs_fake_receipt", text[start:end], start, end, explanation,
+                   weight=MFS_UNCORROBORATED_WEIGHT, severity="MEDIUM")
+
 
 @dataclass
 class TextAnalysis:
@@ -142,7 +211,7 @@ def extract_urls(text: str) -> list[tuple[str, int]]:
     return out
 
 
-def analyze_sanitized(text: str, policy: Policy) -> TextAnalysis:
+def analyze_sanitized(text: str, policy: Policy, *, use_ml: bool = True) -> TextAnalysis:
     result = TextAnalysis()
     findings: list[Finding] = []
 
@@ -173,8 +242,13 @@ def analyze_sanitized(text: str, policy: Policy) -> TextAnalysis:
             continue
         findings.extend(ua.findings)
 
+    # MFS receipt check runs after URL analysis: a malformed brand link corroborates a personal-number source
+    mfs = _mfs_fake_receipt(text, malformed_link=any(f.id == "malformed_brand_url" for f in findings))
+    if mfs:
+        findings.append(mfs)
+
     # Brand mention only counts as impersonation when combined with other meaningful signals
-    supporting = [f for f in findings if f.signal.weight >= 0.15 and f.id != "shouting"]
+    supporting = [f for f in findings if f.w >= 0.15 and f.id != "shouting"]
     # Ignore brand names that are part of another finding (e.g. "Google Play gift cards")
     brand = next(
         (
@@ -188,6 +262,14 @@ def analyze_sanitized(text: str, policy: Policy) -> TextAnalysis:
     if brand and supporting:
         findings.append(finding("brand_impersonation", brand.group(0), brand.start(), brand.end(),
                                 f"The message invokes “{brand.group(0)}” alongside other scam signals."))
+
+    # Statistical second opinion — added after the brand check so it never "supports" impersonation by itself
+    if use_ml:
+        from app.ml.ml_analyzer import ml_finding  # local import: keeps sklearn off the import path of pure rules
+
+        ml = ml_finding(text)
+        if ml:
+            findings.append(ml)
 
     result.findings = dedupe(findings)
     return result

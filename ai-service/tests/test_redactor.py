@@ -160,3 +160,30 @@ def test_health_is_public(client) -> None:
     res = client.get("/health")
     assert res.status_code == 200
     assert res.json()["status"] == "ok"
+
+
+# ---------- Bangladesh MFS screenshots: hyphenated and contiguous local numbers ----------
+
+
+@pytest.mark.parametrize(
+    "text,number",
+    [
+        ("Texting with 01955-049533 (SMS/MMS)", "01955-049533"),
+        ("Cash In Tk 19,500.00 from 01955049533 successful.", "01955049533"),
+        ("Call +880 1955-049533 now", "+880 1955-049533"),
+    ],
+)
+def test_hyphenated_and_contiguous_bd_numbers_are_redacted_cleanly(text: str, number: str) -> None:
+    result = redact(text)
+    assert [s.type for s in result.spans] == ["PHONE"]
+    span = result.spans[0]
+    assert text[span.start : span.end] == number  # whole number, hyphen included — no leftover digits
+    assert result.sanitized_text == text.replace(number, "[PHONE_REDACTED]")
+
+
+def test_mfs_receipt_keywords_survive_redaction() -> None:
+    text = "Cash In Tk 19,500.00 from 01955049533 successful. Fee Tk 0.00. Balance Tk 19,500.00. TrxID DGG3FV8PJF at."
+    out = redact(text).sanitized_text
+    assert out == (
+        "Cash In Tk 19,500.00 from [PHONE_REDACTED] successful. Fee Tk 0.00. Balance Tk 19,500.00. TrxID DGG3FV8PJF at."
+    )

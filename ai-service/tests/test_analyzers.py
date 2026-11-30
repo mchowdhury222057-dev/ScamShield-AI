@@ -135,7 +135,7 @@ def test_recommendations_match_category() -> None:
 
 
 def test_policy_thresholds_change_the_verdict() -> None:
-    lenient = Policy(safe_max_score=60, high_risk_min_score=95)
+    lenient = Policy(safe_max_score=80, high_risk_min_score=95)
     assert analyze_text(DELIVERY, None, lenient).verdict == "SAFE"
 
 
@@ -245,3 +245,128 @@ def test_analyze_url_endpoint_validation(client, auth) -> None:
     assert client.post("/api/v1/analyze/text", json={"text": "hi"}).status_code == 401
     bad_policy = {"text": "hi", "policy": {"safe_max_score": 80, "high_risk_min_score": 50}}
     assert client.post("/api/v1/analyze/text", json=bad_policy, headers=auth).status_code == 422
+
+
+# ---------- Bangladesh MFS fake receipts & malformed brand links (regression: real-world Cash-In scam) ----------
+
+MFS_CASH_IN_SCAM = (
+    "Cash In Tk 19,500.00 from 01955049533 successful. Fee Tk 0.00. Balance Tk 19,500.00. "
+    "TrxID DGG3FV8PJF at. Download App: https://bkash/8app"
+)
+
+
+def test_fake_mfs_cash_in_receipt_is_high_risk_wallet_fraud() -> None:
+    r = analyze_text(MFS_CASH_IN_SCAM, "SMS", Policy())
+    assert r.risk_score >= 70
+    assert r.verdict == "HIGH_RISK_SCAM"
+    assert r.threat_category == "FINANCIAL_WALLET_FRAUD"
+    ids = flag_ids(r)
+    assert ids[0] == "mfs_fake_receipt"  # highest-weight signal leads the breakdown
+    assert "malformed_brand_url" in ids
+    top = r.red_flags[0]
+    assert top.weight == 0.75 and top.category == "FINANCIAL_WALLET_FRAUD"
+    assert "01955049533" not in r.model_dump_json()
+    assert "from [PHONE_REDACTED]" in r.sanitized_text  # receipt keywords survive redaction
+    assert any("bKash" in rec or "16247" in rec for rec in r.recommendations)
+
+
+def test_fake_receipt_with_sender_header_and_hyphenated_number() -> None:
+    text = "Texting with 01955-049533 (SMS/MMS)\n" + MFS_CASH_IN_SCAM
+    r = analyze_text(text, "SMS", Policy())
+    assert r.verdict == "HIGH_RISK_SCAM"
+    assert r.threat_category == "FINANCIAL_WALLET_FRAUD"
+    assert r.redaction.counts_by_type == {"PHONE": 2}
+    assert "01955-049533" not in r.sanitized_text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # truncated template ("at." with no timestamp), no phone number at all
+        "Cash In Tk 9,000.00 successful. Balance Tk 9,000.00. TrxID QA7WS8ED9 at.",
+        # personal number as the source of a "Received Money" receipt
+        "Received Money Tk 12,000.00 from 01556-677889. Balance Tk 12,100.00. Please return it.",
+    ],
+)
+def test_mfs_fake_receipt_variants(text: str) -> None:
+    r = analyze_text(text, "SMS", Policy())
+    flag = next(f for f in r.red_flags if f.id == "mfs_fake_receipt")
+    assert flag.weight == 0.75 and flag.severity == "CRITICAL"  # corroborated → full weight
+    assert r.verdict == "HIGH_RISK_SCAM"
+
+
+def test_genuine_timestamped_cash_in_receipt_is_only_suspicious() -> None:
+    # Real Cash In receipts also show the agent's 01X number; without corroboration it must not be HIGH_RISK.
+    text = "Cash In Tk 1,000.00 from 01712345678 successful. Fee Tk 0.00. Balance Tk 1,050.00. TrxID 9AB7CD3EF at 01/12/2026 10:30"
+    r = analyze_text(text, "SMS", Policy())
+    flag = next(f for f in r.red_flags if f.id == "mfs_fake_receipt")
+    assert flag.weight == 0.40 and flag.severity == "MEDIUM"
+    assert "official" in flag.explanation
+    assert r.verdict == "SUSPICIOUS"
+    assert r.threat_category == "FINANCIAL_WALLET_FRAUD"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [" Download app: https://bkash/8app", " Vai bhul kore pathiyechi, please ferot din."],
+)
+def test_personal_number_receipt_is_corroborated_by_link_or_return_pressure(extra: str) -> None:
+    base = "Cash In Tk 7,000.00 from 01712345678 successful. Balance Tk 7,000.00. TrxID 9AB7CD3EF at 01/12/2026 10:30."
+    r = analyze_text(base + extra, "SMS", Policy())
+    flag = next(f for f in r.red_flags if f.id == "mfs_fake_receipt")
+    assert flag.weight == 0.75
+    assert r.verdict == "HIGH_RISK_SCAM"
+
+
+def test_receipt_words_without_personal_source_or_truncation_do_not_trigger() -> None:
+    text = "Payment Tk 450.00 to Daraz successful. Balance Tk 1,200.00. TrxID 4RT5YU6IO at 29/11/2026 18:42"
+    assert "mfs_fake_receipt" not in flag_ids(analyze_text(text, "SMS", Policy()))
+
+
+@pytest.mark.parametrize("url,brand", [("https://bkash/8app", "bKash"), ("http://nagad/app", "Nagad"), ("https://upay_bd/reward", "Upay")])
+def test_malformed_brand_urls(url: str, brand: str) -> None:
+    r = analyze_url_request(url, Policy())
+    flag = next(f for f in r.red_flags if f.id == "malformed_brand_url")
+    assert flag.weight == 0.65 and flag.category == "BRAND_IMPERSONATION"
+    assert brand in flag.explanation
+    assert r.url_features["malformed_host"] is True
+    assert r.verdict != "SAFE"
+
+
+@pytest.mark.parametrize("url", ["https://www.bkash.com/en", "https://nagad.com.bd", "https://github.com/login"])
+def test_valid_hosts_are_not_malformed(url: str) -> None:
+    r = analyze_url_request(url, Policy())
+    assert "malformed_brand_url" not in flag_ids(r)
+    assert r.url_features["malformed_host"] is False
+
+
+# ---------- ML classifier ----------
+
+
+def test_ml_flags_unseen_scam_and_spares_unseen_legit_message() -> None:
+    from app.ml.ml_analyzer import ml_finding, spam_probability
+
+    scam = "Apnar Nagad account e 15000 taka bonus. Pete PIN diye login korun http://nagad-gift.top ekhoni"
+    legit = "Hi, the lab report is ready, you can collect it from reception after 5 PM today."
+    p_scam, p_legit = spam_probability(scam), spam_probability(legit)
+    assert p_scam is not None and p_legit is not None
+    assert p_scam >= 0.55 > p_legit
+    flag = ml_finding(scam)
+    assert flag is not None and flag.id == "ml_spam_pattern"
+    assert 0.15 <= flag.w <= 0.35  # ML alone can reach SUSPICIOUS, never HIGH_RISK_SCAM
+    assert ml_finding(legit) is None
+
+
+def test_ml_flag_appears_in_text_analysis() -> None:
+    r = analyze_text("Apnar Nagad account e 15000 taka bonus. Pete PIN diye login korun ekhoni", None, Policy())
+    assert "ml_spam_pattern" in flag_ids(r)
+    flag = next(f for f in r.red_flags if f.id == "ml_spam_pattern")
+    assert flag.matched_excerpt is None and "likely" in flag.explanation
+
+
+def test_ml_weight_scales_with_probability() -> None:
+    from app.ml.ml_analyzer import weight_for
+
+    assert weight_for(0.55, 0.55) == 0.15
+    assert weight_for(1.0, 0.55) == 0.35
+    assert 0.15 < weight_for(0.8, 0.55) < 0.35

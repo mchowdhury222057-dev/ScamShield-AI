@@ -21,7 +21,8 @@ Flow: frontend → backend `/api/*` → ai-service `/api/v1/*` (header `X-Intern
 - TypeScript strict everywhere; Zod validates every backend request body/query (`middleware/validate.ts`).
 - Backend errors: `{ error: { code, message, details? } }` via `AppError` + `errorHandler`.
 - Routes stay thin → logic lives in `backend/src/services/*`.
-- Python: Pydantic v2 models in `app/schemas.py`; routers in `app/routers/`; pure logic in `redaction/`, `analyzers/`, `ocr/`, `advisor/`.
+- Python: Pydantic v2 models in `app/schemas.py`; routers in `app/routers/`; pure logic in `redaction/`, `analyzers/`, `ocr/`, `advisor/`, `ml/`.
+- ML: retrain with `python -m app.ml.train` after editing `app/ml/dataset.py`; the ML flag never sets the threat category.
 - Verdicts: `SAFE` / `SUSPICIOUS` / `HIGH_RISK_SCAM`. Thresholds come from the active `SecurityPolicy` (sent with each AI call).
 - Design tokens are in `frontend/tailwind.config.ts` (canvas #F8FAFC, navy #0F172A, primary #2563EB, safe/suspicious/danger).
   Fonts: `font-heading` Plus Jakarta Sans, `font-sans` Inter, `font-mono` JetBrains Mono (scores, URLs, PII tokens, IDs).

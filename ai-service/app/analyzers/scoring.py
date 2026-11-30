@@ -25,7 +25,7 @@ def verdict_for(score: int, policy: Policy) -> str:
 
 
 def rank(findings: list[Finding]) -> list[Finding]:
-    return sorted(findings, key=lambda f: (-f.signal.weight, -SEVERITY_RANK[f.signal.severity], f.id))
+    return sorted(findings, key=lambda f: (-f.w, -SEVERITY_RANK[f.sev], f.id))
 
 
 VERDICT_RECOMMENDATIONS: dict[str, list[str]] = {
@@ -43,6 +43,13 @@ VERDICT_RECOMMENDATIONS: dict[str, list[str]] = {
 }
 
 CATEGORY_RECOMMENDATIONS: dict[str, list[str]] = {
+    "FINANCIAL_WALLET_FRAUD": [
+        "Open your bKash / Nagad / Rocket app and check your real balance — fake “Cash In” SMS trick you into "
+        "“returning” money that never arrived.",
+        "Never send money back to a personal number or share your PIN/OTP. Genuine receipts come from the provider's "
+        "official sender, not an 01X number. Call the official helpline (bKash 16247, Nagad 16167, Rocket 16216) if unsure.",
+    ],
+    "SPAM": ["Treat unexpected messages like this with caution — don't reply, click links or share any details."],
     "OTP_HARVESTING": [
         "Never share OTPs, PINs or passwords — no legitimate bank, wallet or company will ask for them.",
         "If you already shared a code, contact your provider immediately to lock the account and change your PIN.",
@@ -86,11 +93,15 @@ def build_result(
     score_cap: int | None = None,
 ) -> AnalysisResult:
     ranked = rank(findings)
-    score = noisy_or([f.signal.weight for f in ranked]) if score_override is None else score_override
+    score = noisy_or([f.w for f in ranked]) if score_override is None else score_override
     if score_cap is not None:
         score = min(score, score_cap)
     verdict = verdict_for(score, policy)
-    category = ranked[0].signal.category if ranked and verdict != "SAFE" else "NONE"
+    # The ML classifier says *that* a message looks like spam, not *what kind* of scam it is,
+    # so the threat category comes from the strongest rule-based signal whenever one exists.
+    typed = [f for f in ranked if f.id != "ml_spam_pattern"]
+    lead = (typed or ranked)[0] if ranked else None
+    category = lead.signal.category if lead and verdict != "SAFE" else "NONE"
     return AnalysisResult(
         risk_score=score,
         verdict=verdict,  # type: ignore[arg-type]

@@ -93,6 +93,7 @@ export const CHANNEL_META: Record<Channel, { label: string; icon: LucideIcon }> 
 };
 
 export const THREAT_CATEGORIES: { value: string; label: string }[] = [
+  { value: 'FINANCIAL_WALLET_FRAUD', label: 'Fake mobile-money (MFS) receipt' },
   { value: 'OTP_HARVESTING', label: 'OTP / PIN theft' },
   { value: 'PHISHING_URL', label: 'Phishing link' },
   { value: 'BRAND_IMPERSONATION', label: 'Brand impersonation' },

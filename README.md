@@ -153,7 +153,19 @@ AI service (`X-Internal-Service-Key` required): `POST /api/v1/redact`, `/api/v1/
 Each detected signal has a weight *w* (e.g. OTP request 0.45, typosquatted brand domain 0.50, urgency 0.25). The score is a
 noisy-OR: `score = round(100 × (1 − Π(1 − wᵢ)))`. Verdicts follow the policy thresholds (defaults: SAFE ≤ 29, HIGH_RISK_SCAM ≥ 70).
 A blocklisted domain forces 100; an allowlisted URL is capped at the SAFE ceiling. URL checks include Punycode/homoglyphs,
-Levenshtein typosquatting against 27 brands, high-entropy labels, risky TLDs, IP hosts, `@` tricks, shorteners and missing HTTPS.
+Levenshtein typosquatting against 27 brands, malformed links with no valid domain (e.g. `https://bkash/8app`), high-entropy
+labels, risky TLDs, IP hosts, `@` tricks, shorteners and missing HTTPS.
+
+Bangladesh mobile-money fraud gets a dedicated detector: fake bKash/Nagad/Rocket/Upay receipts (`Cash In`, `TrxID`,
+`Balance Tk` …) are flagged as `FINANCIAL_WALLET_FRAUD`. A truncated template (`TrxID … at.`), or a personal 01X source
+number backed by a malformed brand link or "return the money" pressure, scores the full weight 0.75. A personal source
+number alone scores 0.40 (SUSPICIOUS), because genuine Cash In receipts also show the agent's number.
+Dark-mode screenshots are auto-inverted before OCR.
+
+A lightweight scikit-learn classifier (TF-IDF word + character n-grams → calibrated logistic regression, trained on a
+built-in set of international and Bangladeshi scam vs. legitimate messages) adds an `ml_spam_pattern` flag when
+P(scam) ≥ 0.55, weighted 0.15–0.35 by confidence. On its own it can make a message SUSPICIOUS but never HIGH_RISK_SCAM,
+and it never decides the threat category. Retrain after editing `app/ml/dataset.py`: `python -m app.ml.train`.
 
 ---
 

@@ -20,6 +20,8 @@ COPY requirements-ocr-extra.txt ./
 RUN if [ "$WITH_EASYOCR" = "1" ]; then pip install -r requirements-ocr-extra.txt; fi
 
 COPY app ./app
+# Rebuild the spam classifier with this image's scikit-learn so the pickle always matches the runtime version
+RUN python -m app.ml.train --quiet
 RUN useradd --create-home --uid 10001 scamshield
 USER scamshield
 

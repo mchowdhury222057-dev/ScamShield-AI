@@ -36,9 +36,23 @@ BRANDS: dict[str, tuple[str, ...]] = {
 TEXT_BRAND_RE = re.compile(
     r"\b(paypal|google|gmail|microsoft|outlook|office ?365|apple|icloud|amazon|netflix|facebook|instagram|"
     r"whatsapp|linkedin|dhl|fedex|usps|ups|royal mail|binance|coinbase|chase|wells fargo|bank of america|"
-    r"hsbc|citi(?:bank)?|bkash|nagad|rocket|dutch[- ]bangla|sonali bank|irs|hmrc|steam|dropbox|docusign)\b",
+    r"hsbc|citi(?:bank)?|bkash|nagad|rocket|upay|dutch[- ]bangla|sonali bank|irs|hmrc|steam|dropbox|docusign)\b",
     re.IGNORECASE,
 )
+
+# Bangladesh mobile-financial-service (MFS) and bank names → display name (for malformed-link explanations)
+MFS_BANK_BRANDS: dict[str, str] = {
+    "bkash": "bKash",
+    "nagad": "Nagad",
+    "rocket": "Rocket",
+    "upay": "Upay",
+    "dutchbangla": "Dutch-Bangla Bank",
+    "dbbl": "Dutch-Bangla Bank",
+    "sonalibank": "Sonali Bank",
+    "bracbank": "BRAC Bank",
+    "islamibank": "Islami Bank",
+    "citybank": "City Bank",
+}
 
 URL_SHORTENERS: frozenset[str] = frozenset(
     {

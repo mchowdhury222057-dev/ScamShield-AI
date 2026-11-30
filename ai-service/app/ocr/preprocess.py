@@ -56,13 +56,31 @@ def load_image(data: bytes, max_pixels: int) -> Image.Image:
     return img.convert("RGB")
 
 
-def preprocess(img: Image.Image) -> tuple[Image.Image, float]:
-    """Returns (processed grayscale image, scale factor relative to the original)."""
-    gray = ImageOps.grayscale(img)
+DARK_MODE_LUMINANCE_THRESHOLD = 110.0
 
-    # Dark-mode chat screenshots: light text on dark background → invert for Tesseract
-    if float(np.asarray(gray).mean()) < 110:
-        gray = ImageOps.invert(gray)
+
+def mean_luminance(gray: Image.Image) -> float:
+    return float(np.asarray(gray, dtype=np.float32).mean())
+
+
+def auto_invert_dark_mode(gray: Image.Image) -> tuple[Image.Image, bool]:
+    """Dark-mode screenshots (light text on a dark background) OCR poorly. If the grayscale image's mean
+    luminance is below the threshold, invert it so Tesseract sees dark text on a light background."""
+    if mean_luminance(gray) < DARK_MODE_LUMINANCE_THRESHOLD:
+        return ImageOps.invert(gray), True
+    return gray, False
+
+
+def preprocess(img: Image.Image) -> tuple[Image.Image, float]:
+    """Returns (processed grayscale image, scale factor relative to the original).
+
+    Order matters: grayscale → dark-mode auto-inversion → upscale → CLAHE contrast → denoise.
+    Inversion runs before CLAHE so contrast enhancement works on dark-text-on-light input.
+    """
+    gray = ImageOps.grayscale(img)
+    gray, inverted = auto_invert_dark_mode(gray)
+    if inverted:
+        logger.debug("dark-mode screenshot detected; inverted before OCR")
 
     scale = 1.0
     if gray.width < TARGET_MIN_WIDTH:
